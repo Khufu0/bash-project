@@ -1,0 +1,298 @@
+#!/bin/bash
+
+[[ -n "${_CLI_LOADED:-}" ]] && return 0
+readonly _CLI_LOADED=1
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/table"
+source "$(dirname -- "${BASH_SOURCE[0]}")/rows"
+source "$(dirname -- "${BASH_SOURCE[0]}")/database"
+
+function ui_create_database() {
+    local database_root="$1"
+    local database_name
+
+    while true; do
+        read -r -p "Enter a new database name: " database_name
+        if ! validate_type "String" "$database_name"; then
+            echo "Invalid database name!"
+        elif [[ -e "$database_root/$database_name" ]]; then
+            echo "Database '$database_name' already exists."
+        else
+            break
+        fi
+    done
+
+    create_database "$database_root/$database_name" || return 1
+    echo "Database '$database_name' created successfully."
+}
+
+function ui_list_databases() {
+    local database_root="$1"
+    if [[ -d "$database_root" ]]; then
+        echo "Databases:"
+        list_databases "$database_root"
+    else
+        echo "No databases found."
+    fi
+}
+
+function ui_drop_database() {
+    local database_root="$1"
+    local database_name
+
+    while true; do
+        read -r -p "Enter the database name to permanently drop: " database_name
+        if ! validate_type "String" "$database_name"; then
+            echo "Invalid database name!"
+        elif [[ -d "$database_root/$database_name" ]]; then
+            break
+        else
+            echo "Database '$database_name' does not exist."
+        fi
+    done
+
+    drop_database "$database_root/$database_name" || return 1
+    echo "Database '$database_name' dropped successfully."
+}
+
+function _prompt_existing_table() {
+    local table_dir="$1"
+    local prompt="$2"
+    local table_name
+
+    while true; do
+        read -r -p "$prompt" table_name
+        if ! validate_type "String" "$table_name"; then
+            echo "Invalid table name!"
+        elif [[ ! -f "$table_dir/$table_name" ]]; then
+            echo "Table '$table_name' does not exist!"
+        else
+            printf '%s\n' "$table_name"
+            return 0
+        fi
+    done
+}
+
+function ui_create_table() {
+    local table_dir="$1"
+    local table_name num_cols i j opt
+    local -a columns=()
+    local -a types=()
+
+    while true; do
+        read -r -p "Enter a new table name: " table_name
+        if ! validate_type "String" "$table_name"; then
+            echo "Invalid table name!"
+        elif [[ -e "$table_dir/$table_name" || -e "$table_dir/.$table_name.meta" ]]; then
+            echo "Table already exists!"
+        else
+            break
+        fi
+    done
+
+    while true; do
+        read -r -p "Enter the number of columns (must be greater than 0): " num_cols
+        if validate_type "Integer" "$num_cols" && ((num_cols > 0)); then
+            break
+        fi
+        echo "Enter a valid positive integer!"
+    done
+
+    for ((i = 0; i < num_cols; i++)); do
+        while true; do
+            if ((i == 0)); then
+                read -r -p "Enter the primary-key column name ($((i + 1)) of $num_cols): " columns[i]
+            else
+                read -r -p "Enter column name $((i + 1)) of $num_cols: " columns[i]
+            fi
+
+            if ! validate_type "String" "${columns[i]}"; then
+                echo "Enter a valid name!"
+            else
+                local duplicate=0
+                for ((j = 0; j < i; j++)); do
+                    if [[ "${columns[i]}" == "${columns[j]}" ]]; then
+                        duplicate=1
+                        break
+                    fi
+                done
+                if ((duplicate)); then
+                    echo "Column name already exists!"
+                else
+                    break
+                fi
+            fi
+        done
+
+        local PS3="Select data type for column $((i + 1)) of $num_cols: "
+        select opt in "${g_supported_data_types[@]}"; do
+            if [[ -n "$opt" ]]; then
+                types[i]="$opt"
+                break
+            fi
+            echo "Invalid choice."
+        done
+    done
+
+    create_table "$table_dir" "$table_name" columns types || return 1
+    echo "Table '$table_name' created successfully."
+}
+
+function ui_drop_table() {
+    local table_dir="$1"
+    local table_name
+
+    table_name=$(_prompt_existing_table "$table_dir" "Enter the name of the table to drop: ") || return 1
+    drop_table "$table_dir" "$table_name" || return 1
+    echo "Table '$table_name' dropped successfully."
+}
+
+function ui_insert_row() {
+    local table_dir="$1"
+    local table_name value i
+    local -a columns=()
+    local -a types=()
+    local -a values=()
+
+    table_name=$(_prompt_existing_table "$table_dir" "Enter table name: ") || return 1
+    if ! _row_load_metadata "$table_dir/.$table_name.meta" columns types; then
+        return 1
+    fi
+
+    echo "Enter one value for each table column:"
+    for ((i = 0; i < ${#columns[@]}; i++)); do
+        while true; do
+            read -r -p "Enter ${columns[i]} (${types[i]}): " value
+            if validate_type "${types[i]}" "$value"; then
+                if ((i == 0)) && _row_primary_key_exists "$table_dir" "$table_name" "$value"; then
+                    echo "This primary key already exists!"
+                    continue
+                fi
+                values[i]="$value"
+                break
+            fi
+            echo "Invalid value! Expected ${types[i]}."
+        done
+    done
+
+    insert_row "$table_dir" "$table_name" values || return 1
+    echo "Row inserted successfully."
+}
+
+function ui_delete_row() {
+    local table_dir="$1"
+    local table_name pk_value
+
+    table_name=$(_prompt_existing_table "$table_dir" "Enter the name of the table containing the row: ") || return 1
+    read -r -p "Enter the row's primary-key value to delete: " pk_value
+    delete_row "$table_dir" "$table_name" "$pk_value" || return 1
+    echo "Row deleted successfully."
+}
+
+function ui_update_row() {
+    local table_dir="$1"
+    local table_name pk_value column_name new_value i
+    local -a columns=()
+    local -a types=()
+    local column_index=-1
+
+    table_name=$(_prompt_existing_table "$table_dir" "Enter the name of the table containing the row: ") || return 1
+    if ! _row_load_metadata "$table_dir/.$table_name.meta" columns types; then
+        return 1
+    fi
+
+    read -r -p "Enter the primary-key value of the row to update: " pk_value
+    echo "Available columns (primary key cannot be changed):"
+    for ((i = 0; i < ${#columns[@]}; i++)); do
+        echo "$((i + 1)). ${columns[i]} (${types[i]})"
+    done
+
+    while true; do
+        read -r -p "Enter the exact name of the column to update: " column_name
+        column_index=-1
+        for ((i = 0; i < ${#columns[@]}; i++)); do
+            if [[ "${columns[i]}" == "$column_name" ]]; then
+                column_index=$i
+                break
+            fi
+        done
+
+        if ((column_index == -1)); then
+            echo "Column does not exist!"
+        elif ((column_index == 0)); then
+            echo "Updating the primary key is not allowed!"
+        else
+            break
+        fi
+    done
+
+    while true; do
+        read -r -p "Enter the new ${types[column_index]} value for $column_name: " new_value
+        if validate_type "${types[column_index]}" "$new_value"; then
+            break
+        fi
+        echo "Invalid value! Expected ${types[column_index]}."
+    done
+
+    update_row "$table_dir" "$table_name" "$pk_value" "$column_name" "$new_value" || return 1
+    echo "Row updated successfully."
+}
+
+function ui_select_from_table() {
+    local table_dir="$1"
+    local table_name selection opt
+    local column_name value column_index i
+    local -a columns=()
+    local -a types=()
+    local -a filter_fields=()
+    local -a filter_values=()
+
+    table_name=$(_prompt_existing_table "$table_dir" "Enter the name of the table to query: ") || return 1
+    local PS3="Choose a selection mode [1-2]: "
+    select opt in "Select by value" "Whole Table"; do
+        case "$REPLY" in
+        1)
+            selection=filtered
+            break
+            ;;
+        2)
+            selection=all
+            break
+            ;;
+        *)
+            echo "Invalid option."
+            REPLY=""
+            ;;
+        esac
+    done
+
+    if [[ "$selection" == filtered ]]; then
+        if ! _row_load_metadata "$table_dir/.$table_name.meta" columns types; then
+            return 1
+        fi
+        i=1
+        while true; do
+            read -r -p "Enter filter column $i name (type \\d to finish): " column_name
+            [[ "$column_name" == '\d' ]] && break
+
+            if ! column_index=$(_col_index "$column_name" columns); then
+                echo "Column '$column_name' does not exist. Try again."
+                continue
+            fi
+
+            while true; do
+                read -r -p "Enter filter value $i for ${columns[column_index]} (${types[column_index]}): " value
+                if validate_type "${types[column_index]}" "$value"; then
+                    break
+                fi
+                echo "Invalid value for type '${types[column_index]}'. Try again."
+            done
+
+            filter_fields+=("$((column_index + 1))")
+            filter_values+=("$value")
+            ((i++))
+        done
+    fi
+
+    select_from_table "$table_dir" "$table_name" "$selection" filter_fields filter_values
+}

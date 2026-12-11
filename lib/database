@@ -1,0 +1,24 @@
+#!/bin/bash
+
+[[ -n "${_DATABASE_LOADED:-}" ]] && return 0
+readonly _DATABASE_LOADED=1
+
+function create_database() {
+    local database_dir="$1"
+    mkdir -p -- "$database_dir"
+}
+
+function list_databases() {
+    local database_root="$1"
+    [[ -d "$database_root" ]] || return 0
+    ls -- "$database_root"
+}
+
+function drop_database() {
+    local database_dir="$1"
+    if [[ ! -d "$database_dir" ]]; then
+        echo "Database does not exist." >&2
+        return 1
+    fi
+    rm -r -- "$database_dir"
+}

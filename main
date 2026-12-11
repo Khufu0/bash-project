@@ -1,0 +1,116 @@
+#!/bin/bash
+
+source ./lib/utils
+source ./lib/database
+source ./lib/table
+source ./lib/rows
+source ./lib/cli
+
+name="dbs"
+db_path="${PWD}/${name}"
+db_dir="$name"
+connected_db=""
+
+function main() {
+    local opts=("Create a Database" "List Databases" "Connect to a Database" "Drop a Database" "Quit")
+    local PS3="Select a database option [1-5, h for help]: "
+
+    select opt in "${opts[@]}"; do
+        case "$REPLY" in
+        1)
+            ui_create_database "$db_dir"
+            ;;
+        2)
+            ui_list_databases "$db_dir"
+            ;;
+        3)
+            connect_db
+            table_loop
+            ;;
+        4)
+            ui_drop_database "$db_dir"
+            ;;
+        5)
+            echo "Bye!"
+            break
+            ;;
+        "h")
+            REPLY=""
+            ;;
+        *)
+            echo "Invalid choice."
+            REPLY=""
+            ;;
+        esac
+    done
+}
+
+function connect_db() {
+    local db_name target_dir
+
+    while true; do
+        read -r -p "Database name to connect to: " db_name
+
+        if ! validate_type "String" "$db_name"; then
+            echo "Invalid database name!"
+            continue
+        fi
+
+        target_dir="$db_dir/$db_name"
+        if [[ -d "$target_dir" ]]; then
+            connected_db="$db_name"
+            echo "Connected to database '$connected_db'."
+            break
+        fi
+
+        echo "Database '$db_name' does not exist."
+    done
+}
+
+function table_loop() {
+    local db_opts=("Create Table" "List Tables" "Drop Table" "Insert into Table"
+        "Select From Table" "Delete From Table" "Update Table" "Disconnect")
+    local PS3="Select a table option [1-8, h for help]: "
+    select opt in "${db_opts[@]}"; do
+        case "$REPLY" in
+        1)
+            ui_create_table "$db_path/$connected_db"
+            ;;
+        2)
+            list_tables "$db_path/$connected_db"
+            ;;
+        3)
+            ui_drop_table "$db_path/$connected_db"
+            ;;
+        4)
+            ui_insert_row "$db_path/$connected_db"
+            ;;
+
+        5)
+            ui_select_from_table "$db_path/$connected_db"
+            ;;
+
+        6)
+            ui_delete_row "$db_path/$connected_db"
+            ;;
+
+        7)
+            ui_update_row "$db_path/$connected_db"
+            ;;
+        8)
+            echo "Disconnected."
+            connected_db=""
+            break
+            ;;
+        "h")
+            REPLY=""
+            ;;
+        *)
+            echo "Invalid choice."
+            REPLY=""
+            ;;
+        esac
+    done
+}
+
+main "$@"

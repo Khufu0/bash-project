@@ -1,0 +1,87 @@
+#!/bin/bash
+
+[[ -n "${_TABLE_LOADED:-}" ]] && return 0
+readonly _TABLE_LOADED=1
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/utils"
+
+function create_table() {
+    local table_dir="$1"
+    local table_name="$2"
+    local -n columns_ref="$3"
+    local -n types_ref="$4"
+    local meta_file="$table_dir/.$table_name.meta"
+    local i j
+
+    if ! validate_type "String" "$table_name" || [[ ! -d "$table_dir" ]]; then
+        echo "Invalid table name or table directory." >&2
+        return 1
+    fi
+    if [[ -e "$table_dir/$table_name" || -e "$meta_file" ]]; then
+        echo "Table already exists." >&2
+        return 1
+    fi
+    if ((${#columns_ref[@]} == 0 || ${#columns_ref[@]} != ${#types_ref[@]})); then
+        echo "Table columns and data types must be non-empty and have matching lengths." >&2
+        return 1
+    fi
+
+    for ((i = 0; i < ${#columns_ref[@]}; i++)); do
+        if ! validate_type "String" "${columns_ref[i]}" ||
+            ! val_in_arr "${types_ref[i]}" g_supported_data_types; then
+            echo "Invalid column definition." >&2
+            return 1
+        fi
+        for ((j = 0; j < i; j++)); do
+            if [[ "${columns_ref[i]}" == "${columns_ref[j]}" ]]; then
+                echo "Column names must be unique." >&2
+                return 1
+            fi
+        done
+    done
+
+    local temp_meta
+    temp_meta=$(mktemp "$table_dir/.${table_name}.meta.XXXXXX") || {
+        echo "Could not create table metadata." >&2
+        return 1
+    }
+
+    for ((i = 0; i < ${#columns_ref[@]}; i++)); do
+        if ((i == 0)); then
+            printf '%s|%s|Pk\n' "${columns_ref[i]}" "${types_ref[i]}" >>"$temp_meta"
+        else
+            printf '%s|%s|None\n' "${columns_ref[i]}" "${types_ref[i]}" >>"$temp_meta"
+        fi
+    done
+
+    if ! : >"$table_dir/$table_name"; then
+        rm -f -- "$temp_meta"
+        echo "Could not create table data." >&2
+        return 1
+    fi
+    if ! mv -- "$temp_meta" "$meta_file"; then
+        rm -f -- "$temp_meta" "$table_dir/$table_name"
+        echo "Could not create table metadata." >&2
+        return 1
+    fi
+}
+
+function list_tables() {
+    local table_dir
+    table_dir="$1"
+
+    ls "$table_dir"
+}
+
+function drop_table() {
+    local table_dir="$1"
+    local table_name="$2"
+
+    if [[ ! -f "$table_dir/$table_name" ]]; then
+        echo "Table '$table_name' does not exist." >&2
+        return 1
+    fi
+
+    rm -- "$table_dir/$table_name" || return 1
+    rm -f -- "$table_dir/.$table_name.meta"
+}
